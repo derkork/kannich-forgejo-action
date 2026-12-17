@@ -8,7 +8,7 @@ The job runs on a normal image with Node.js, which the cache steps need. Kannich
 
 1. Restore the Kannich cache with `actions/cache/restore`.
 2. Run each execution in a container from the Kannich image.
-3. Save the cache with `actions/cache/save`, also when the build failed.
+3. Save the cache with `actions/cache/save` if the run changed it, also when the build failed.
 
 ## Prerequisites
 
@@ -66,7 +66,7 @@ Note that the runner never updates an image it has already pulled, so a moving t
 
 ## Caching
 
-The action saves and restores the Kannich build cache between runs using `actions/cache`. The cache is keyed by operating system and accumulates over time - there is no need to hash dependency files because Kannich will re-fetch anything that is missing. The cache is saved even when the build fails.
+The action saves and restores the Kannich build cache between runs using `actions/cache`. The cache is keyed by operating system and accumulates over time - there is no need to hash dependency files because Kannich will re-fetch anything that is missing. The cache is saved only when the run added or changed something in it (checked by comparing file names, sizes and modification times before and after the run), and also when the build fails. Runs that change nothing skip the upload.
 
 The cache directory lives inside the workspace (`.kannich-cache` by default). If your kannichfile looks at untracked files in the checkout, exclude it there.
 

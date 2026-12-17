@@ -64,6 +64,16 @@ runs:
         restore-keys: |
           kannich-${{ runner.os }}-
 
+    # Fingerprint of the restored cache, so the save step can be skipped when
+    # Kannich didn't add or change anything.
+    - name: Fingerprint restored cache
+      id: cache-before
+      shell: bash
+      env:
+        CACHE_DIR: ${{ github.workspace }}/${{ inputs.cache-dir }}
+      run: |
+        echo "fingerprint=$(find "$CACHE_DIR" -printf '%P %y %s %T@\n' | sort | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
     - name: Configure environment
       shell: bash
       env:
@@ -107,8 +117,24 @@ runs:
           exit "$failed"
           '
 
-    - name: Save Kannich cache
+    - name: Check for cache changes
+      id: cache-after
       if: always()
+      shell: bash
+      env:
+        CACHE_DIR: ${{ github.workspace }}/${{ inputs.cache-dir }}
+        BEFORE: ${{ steps.cache-before.outputs.fingerprint }}
+      run: |
+        after=$(find "$CACHE_DIR" -printf '%P %y %s %T@\n' | sort | sha256sum | cut -d' ' -f1)
+        if [ "$after" = "$BEFORE" ]; then
+          echo "Kannich cache unchanged, not saving it."
+          echo "changed=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Save Kannich cache
+      if: always() && steps.cache-after.outputs.changed == 'true'
       uses: https://github.com/actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
       with:
         path: ${{ inputs.cache-dir }}
