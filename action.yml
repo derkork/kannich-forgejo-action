@@ -1,0 +1,115 @@
+name: Run Kannich
+description: >
+  Runs one or more Kannich build executions with automatic caching on
+  Forgejo Actions. Kannich runs in a docker:// step from the Kannich image
+  itself, no kannichw and no Docker CLI needed in the job.
+
+inputs:
+  image:
+    description: >
+      The Kannich Docker image to use. Accepts both tag notation
+      (derkork/kannich:0.12.1-0.10.1) and digest notation
+      (derkork/kannich@sha256:...).
+    required: true
+  executions:
+    description: >
+      Kannich executions to run, one per line. Each non-empty line is
+      passed as arguments to Kannich. If one execution fails, subsequent
+      ones are skipped but the cache is still saved.
+    required: true
+  cache-dir:
+    description: >
+      Directory for the Kannich build cache, relative to the workspace.
+      It must be inside the workspace, because that is the only directory
+      the Kannich step shares with the job container.
+    required: false
+    default: '.kannich-cache'
+  env:
+    description: >
+      Additional environment variables to pass to Kannich, in KEY=VALUE
+      format, one per line. Use this for Kannich environment variables such
+      as KANNICH_BOOTSTRAP_SETTINGS_XML, or any variables your kannichfile
+      needs.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Set up cache directory
+      shell: bash
+      env:
+        CACHE_DIR_INPUT: ${{ inputs.cache-dir }}
+      run: |
+        case "$CACHE_DIR_INPUT" in
+          ''|/*|..|../*|*/..|*/../*)
+            echo "::error::cache-dir must be a relative path inside the workspace, got '$CACHE_DIR_INPUT'."
+            exit 1
+            ;;
+        esac
+        mkdir -p "$GITHUB_WORKSPACE/$CACHE_DIR_INPUT"
+
+    - name: Restore Kannich cache
+      id: restore-cache
+      # Full URL, so it doesn't depend on the instance's DEFAULT_ACTIONS_URL mirror.
+      uses: https://github.com/actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+      with:
+        path: ${{ inputs.cache-dir }}
+        # The key includes run_id so it is always unique and never matches an existing
+        # entry exactly. Cache entries are immutable, so an exact hit would cause the
+        # save step to be skipped, freezing the cache forever. Instead, restore-keys
+        # falls back to the most recent kannich-<os>-* entry, and the save step always
+        # writes a fresh entry with the accumulated cache content.
+        key: kannich-${{ runner.os }}-${{ github.run_id }}
+        restore-keys: |
+          kannich-${{ runner.os }}-
+
+    - name: Configure environment
+      shell: bash
+      env:
+        USER_ENV: ${{ inputs.env }}
+      run: |
+        while IFS= read -r line; do
+          case "$line" in
+            ''|'#'*) continue ;;
+          esac
+          echo "$line" >> "$GITHUB_ENV"
+        done <<< "$USER_ENV"
+
+    # Runs in a container from the Kannich image, with the job's workspace mounted
+    # at the same path. The runner must start containers privileged (runner config
+    # container.privileged), a workflow can't request that itself.
+    - name: Run executions
+      uses: docker://${{ inputs.image }}
+      env:
+        KANNICH_PROJECT_DIR: ${{ github.workspace }}
+        KANNICH_CACHE_DIR: ${{ github.workspace }}/${{ inputs.cache-dir }}
+        KANNICH_EXECUTIONS: ${{ inputs.executions }}
+      with:
+        entrypoint: /bin/bash
+        # args is split shell-style, the single quotes keep the script one argument.
+        # $execution stays unquoted on purpose, so a line can carry extra arguments.
+        args: |-
+          -c '
+          failed=0
+          while IFS= read -r execution; do
+            case "$execution" in
+              ""|"#"*) continue ;;
+            esac
+            if [ "$failed" -ne 0 ]; then
+              echo "::warning::Skipping $execution because a previous execution failed."
+              continue
+            fi
+            echo "::group::Running: kannich $execution"
+            /kannich/scripts/entrypoint.sh $execution || failed=$?
+            echo "::endgroup::"
+          done <<< "$KANNICH_EXECUTIONS"
+          exit "$failed"
+          '
+
+    - name: Save Kannich cache
+      if: always()
+      uses: https://github.com/actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+      with:
+        path: ${{ inputs.cache-dir }}
+        key: ${{ steps.restore-cache.outputs.cache-primary-key }}
